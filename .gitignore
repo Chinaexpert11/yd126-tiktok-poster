@@ -1,0 +1,9 @@
+.env
+config.yaml
+data/
+logs/
+reports/
+__pycache__/
+*.pyc
+*.part.mp4
+.DS_Store

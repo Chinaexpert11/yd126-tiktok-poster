@@ -1,0 +1,231 @@
+# ---------------------------------------------------------------------------
+# yd126-social-poster — 主配置
+# 敏感凭据一律放在 .env（见 .env.example），不要写进这里。
+# ---------------------------------------------------------------------------
+
+run:
+  # dry_run=true 时只跑抓取/下载/去重，并打印“将要发布”的内容，不会真的上传。
+  # 2026-09-23：上传器已端到端验证通过（真实发布并拿到 videoId），改为 false 正式跑。
+  dry_run: false
+  max_videos_per_run: 3
+  # 本轮**总条数**上限（按素材条数，不是剧数）。0 = 不限。
+  # 「每部剧发全部免费集」之后 3 部剧可能有 20-30 条，一轮要跑 4-6 小时，
+  # 还会撞 YouTube 日上传上限 → 用这个数兜住。被截掉的集下一轮会接着发。
+  max_videos_total: 12
+  # 抓取时多扫几条再过滤掉「已发布」的，避免源站前几条都发过时一条都挑不出来。
+  # 源站每次都从最新任务开始给；只按 max_videos_per_run 抓，会永远停在
+  # 「抓到的全发过 → 一条都发不出去」。实际抓取条数 = max_videos_per_run + 本项。
+  source_scan_extra: 10
+  # 发布间隔（秒），避免同一分钟连发被平台判定为机器人
+  delay_between_uploads_sec: 45
+  timezone: "Pacific/Auckland"
+
+source:
+  base_url: "https://haiwai.yd126.com"
+  # 任务/收益中心（原始需求里的页面）
+  income_url: "https://haiwai.yd126.com/h5/next/abroad/income"
+  home_url: "https://haiwai.yd126.com/h5/next/abroad/home"
+  # 后台真实接口（已逆向确认，调试用；正式抓取走浏览器）
+  api_base: "https://api.yd126.com"
+  # 登录会话保存目录（Playwright 持久化 profile，登录一次长期复用）
+  session_dir: "data/session"
+  # 首次登录是否需要人工扫码/短信。true = 打开可见浏览器等你手动登录
+  # 无人值守的定时任务必须设 false：否则每次跑都会干等 10 分钟人工登录才放弃。
+  # 需要登录/重登时，单独跑 `python login_once.py`（它会强制开可见浏览器）。
+  interactive_login: false
+  # 源站未登录时，run_daily 最多等人工登录多少分钟。
+  #   0   = 不等，直接跳过抓取（定时任务/无人值守用这个，否则每天白等 10 分钟）
+  #   10  = 手动跑且想当场在弹出浏览器里登录时用
+  # login_once.py 固定用 15 分钟，不受此项影响。
+  login_wait_minutes: 0
+  # 定时任务用 true（后台跑）。login_once.py 会自动强制改成 false，不影响手动登录。
+  browser_headless: true
+  timeout_ms: 60000
+  # ⚠️ 下载素材专用的超时（毫秒），和上面页面超时**分开**。
+  #    素材常到 130~140MB，用 60s 必超时 —— 实测 task363960 / task363961
+  #    两个 138MB 的片子就是这么白丢的（日志：`Timeout 60000ms exceeded`）。
+  #    下载失败会自动重试 3 次。
+  download_timeout_ms: 900000
+  # 用哪个浏览器抓源站：chromium（Playwright 自带）| quark（本机夸克）| 或填 exe 绝对路径
+  # ⚠️ 实测：夸克驱动不了 —— 它带反自动化保护，Playwright 一接管就启动即崩
+  #    （exit 0x80000003）。360/QQ 浏览器同理。所以这里保持 chromium。
+  #    源站就是普通 H5 网页，换浏览器不影响抓取效果。
+  # 代码里已内置回退：万一这里填了驱动不了的浏览器，会自动退回 Chromium，不会让定时任务崩。
+  browser: "chromium"
+
+# 素材保存位置
+storage:
+  download_dir: "data/downloads"
+  # 手动投放目录：自己丢 mp4 进来也会正常发布（抓取没调通时的兜底通道）
+  inbox_dir: "data/inbox"
+  published_dir: "data/published"
+  max_file_mb: 500
+  # 去重台账（SQLite）。记录每个素材发过哪些平台，防止重复上传。
+  state_db: "data/state.db"
+  # 并发锁：防止上一轮没跑完、定时任务又起一个，同一素材被发两遍
+  lock_file: "data/run.lock"
+
+# 运行报告输出目录（.md 和 .html 各一份）
+reports:
+  dir: "reports"
+
+# 各平台开关与文案模板
+publish:
+  # ===================================================================
+  # 发布模式 —— 这是给「不想去开发者后台建 OAuth 应用」的人准备的开关
+  #
+  #   browser  ← 当前值。不用申请任何开发者应用、不用审核。
+  #              只需跑一次 `python login_platforms.py` 在浏览器里登录各平台，
+  #              之后脚本走网页上传。代价：平台改版要调选择器、速度慢、有风控风险。
+  #              目前支持 youtube / tiktok；facebook / instagram 仍走 API。
+  #
+  #   api      ← 需要去 Google Cloud / Meta / TikTok 开发者后台建应用拿凭据
+  #              （跑 `python auth_setup.py`）。优点：稳定、快、官方支持。
+  # ===================================================================
+  mode: "browser"
+
+  platforms:
+    tiktok:
+      enabled: true
+      privacy: "PUBLIC_TO_EVERYONE"   # 也可 SELF_ONLY / FRIENDS 先试水
+      allow_comment: true
+    youtube:
+      enabled: false                  # 2026-11-14 用户指令：只发 TikTok，停发 YouTube
+      privacy: "public"               # public | unlisted | private
+      category_id: "24"               # 24 = Entertainment
+      made_for_kids: false
+    facebook:
+      enabled: true
+      target: "page"                  # page | group(暂不支持)
+    instagram:
+      enabled: true
+      media_type: "REELS"
+
+  title_template: "{title} #{tag}"
+  # 口令式 CTA —— 放在描述**最前面**（TikTok 文案折叠前只有 100 多字符能露出）。
+  # 2026-10-25 新增：TikTok 的简介/评论里链接是纯文本、点不了，观众只能手动复制 URL，
+  # 手机上流失极高 → 「有播放量、零点击、零分成」。改成让人「打开 app 搜口令」，
+  # 不需要点任何链接。{app} / {code} 从该平台专属推广链接里自动拆出来。
+  cta_template: "🎬 Full series FREE 👉 open the {app} app & search code {code}"
+  description_template: |
+    {title}
+
+    {cta}
+
+    {description}
+
+    {hashtags}
+  # ===================================================================
+  # 推广链接兜底行 —— 分成全靠它，不能丢
+  #
+  # 平台详情页给的「推广文案」里本来就带推广链接，正常情况下直接用那段文案。
+  # 但万一某个任务没给文案（或文案里漏了链接），这里会自动补一行，
+  # 保证发布出去的描述里**一定有** https://abroad.yd126.com/ab_short/...
+  #
+  # 观众只有从这条链接点进去，才算你的观众、才计你的分成。
+  # 平台自己的建议：短剧推广链接放「视频评论区置顶」，APP 推广链接放「个人主页」。
+  # ===================================================================
+  link_line: "👉 Watch more: {link}"
+  # ===================================================================
+  # 评论区放推广链接（2026-10-12 用户要求）
+  #
+  # 为什么必须做：任务详情页原话就是「短剧推广链接…**可放于推广平台视频评论区置顶**」。
+  # 之前只把链接写在简介里 —— 简介里的链接观众点不到（TikTok 简介链接不可点、
+  # YouTube 也要展开才看得到），于是出现「有观看量、没链接点击、没分成」。
+  #
+  # 做法：发布成功后，用同一个登录会话去视频页发一条评论（内容=该平台专属
+  # 短剧推广链接），再尝试置顶。失败**不影响发布结果**，只记日志与评论台账。
+  # ===================================================================
+  comment:
+    enabled: true
+    pin: true                      # 发完尝试置顶（平台官方建议置顶）
+    template: "👉 Watch more: {link}"   # {link} = 该平台专属的短剧推广链接
+  # 通用话题标签。第一个会进标题（title_template 的 {tag}），其余进描述。
+  # NetShort = 平台/剧方的话题，留着便于剧方检索到你的推广。
+  hashtags:
+    - "shorts"
+    - "fyp"
+    - "viral"
+    - "drama"
+    - "NetShort"
+  # 标题最长字符（各平台不同，取最短安全值）
+  max_title_len: 90
+
+# 浏览器会话模式：每个平台一个独立的持久化 profile，登录一次长期复用
+browser_sessions:
+  dir: "data/sessions"
+  # 登录那一次必须是可见浏览器（false）；日常自动发布时可设 true 后台跑
+  headless: false
+  # ⚠️ 必须保持 0！这是「未登录时最多等多少分钟人工登录」。
+  #    设成 10 的后果：TikTok 没登录时，**每条视频**都会先干等 10 分钟，
+  #    而且会把排在后面的 YouTube 一起堵住（3 条素材 = 白等 30 分钟）。
+  #    需要人工登录时跑 `python login_platforms.py`，它会自己把等待改成 15 分钟。
+  wait_minutes: 0
+  # ⚠️ 别删这一项。headless 模式下 Chromium 的 UA 会带 "HeadlessChrome"，
+  #    YouTube Studio 会据此判定「不受支持的浏览器」，给你一个提示页 ——
+  #    视频列表/上传界面全部加载不出来，定时任务会因此全线失败。
+  #    这里固定覆盖成真实 Chrome 的 UA（跟引擎版本不必严格对应，YouTube 只做 UA 嗅探）。
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+# Meta Graph API 版本。
+# ⚠️ 会过期：v23.0 已于 2026-06-09 停止服务（当前 v25.0）。
+# Meta 不会报错，而是静默把请求重定向到最低支持版本，行为可能变。
+# 每年去 https://developers.facebook.com/docs/graph-api/changelog 核一次。
+graph_api_version: "v25.0"
+
+# 发布前预处理（防平台「纯搬运」降权；没有 ffmpeg 会自动跳过）
+preprocess:
+  enabled: true
+  # 统一为竖版 Shorts/Reels/TikTok 规格；原始比例会居中铺在模糊背景上，不变形不留黑边
+  resolution: "1080x1920"
+  fps: 30
+  crf: 23
+  blur_sigma: 25
+  audio_normalize: true          # 响度归一化到 -14 LUFS（平台推荐值）
+  extract_cover: true            # 抽一帧做封面图
+  # 可选：自己的片头/片尾（放项目根目录或绝对路径），留空表示不用
+  intro_video: ""
+  outro_video: ""
+  # 可选：角标水印文字（留空不加）
+  watermark_text: ""
+  font_file: "C:\\Windows\\Fonts\\msyh.ttc"
+  workdir: "data/processed"
+
+# ===================================================================
+# 选材策略（2026-10-12 用户要求）
+# ===================================================================
+strategy:
+  # 只发英语素材。源站首页自带语言筛选条，采集时自动点「英语」（服务端过滤，
+  # 最权威）；旁车 language 字段非空且不是英语的，再拦一道。
+  english_only: true
+  # 热门剧清单。由 analyze_views.py 生成：自己频道真实播放量 + 源站「爆款」标签。
+  # 格式：{"dramas": [{"name": "...", "score": 123, "why": "..."}]}
+  hot_dramas_file: "data/hot_dramas.json"
+  # 热门剧发全部免费集（用户明确要求：火的视频把免费集都发上来）
+  all_free_episodes: true
+  # 每部剧每轮最多发几集。0 = 不限（全部免费集一次发完）。
+  # 2026-10-25：设成 4 —— 3 部剧 × 4 集 = 12 条/轮，一轮约 2.5 小时；
+  # 剩下的集下一轮接着发（去重是「剧名#epN」级的）。分轮滴灌比一次倾倒
+  # 更像「更新中的剧集号」，也不容易被平台判定为刷屏。
+  max_episodes_per_drama: 4
+  # 非热门剧要发几集。**0 = 全部免费集**（2026-10-25 用户要求：一部剧要把能上传的
+  # 全都上传，让观众一直追）。设成 1 就退回老铁律「一部剧只发第 1 集」。
+  # ⚠️ 0 不是「不发」，是不限集数。
+  non_hot_episodes: 0
+
+# 去重与重试
+policy:
+  # 同一素材是否已发布过的判定依据：file_hash（更稳）或 source_id
+  dedupe_by: "file_hash"
+  max_retries: 2
+  retry_backoff_sec: 20
+  # 单个视频大小低于此值视为坏文件（字节）
+  min_file_bytes: 102400
+  # 同一部剧只发一个版本（源站会把一部剧拆成多个 task：英语/西语/葡语配音，
+  # 它们的 source_id、drama_id、文件哈希都不同，uid+hash 去重拦不住）。
+  # 判据是旁车里的 drama_name。关掉就会重现「同一天连发三条一样」的事故。
+  dedupe_same_drama: true
+
+logging:
+  level: "INFO"
+  dir: "logs"
